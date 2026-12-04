@@ -79,3 +79,5 @@ jobs:
             git commit -m "Extract manga parser backend archive"
             git push
           fi
+
+# Trigger extraction workflow after installation.
