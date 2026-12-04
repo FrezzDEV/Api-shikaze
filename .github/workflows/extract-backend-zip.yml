@@ -1,0 +1,81 @@
+name: Extract backend ZIP
+
+on:
+  push:
+    paths:
+      - ".github/workflows/extract-backend-zip.yml"
+      - "manga-parser-backend-v2.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract archive safely
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import shutil
+
+          archive = Path("manga-parser-backend-v2.zip")
+          if not archive.is_file():
+              raise SystemExit("Archive manga-parser-backend-v2.zip was not found")
+
+          target = Path(".")
+          staging = Path("/tmp/shikaze-backend-extract")
+          shutil.rmtree(staging, ignore_errors=True)
+          staging.mkdir(parents=True)
+
+          with ZipFile(archive) as zf:
+              bad = zf.testzip()
+              if bad:
+                  raise SystemExit(f"ZIP integrity check failed at: {bad}")
+              for info in zf.infolist():
+                  dest = (staging / info.filename).resolve()
+                  if staging.resolve() not in dest.parents and dest != staging.resolve():
+                      raise SystemExit(f"Unsafe path in ZIP: {info.filename}")
+              zf.extractall(staging)
+
+          entries = list(staging.iterdir())
+          if len(entries) == 1 and entries[0].is_dir():
+              source = entries[0]
+          else:
+              source = staging
+
+          for item in source.iterdir():
+              destination = target / item.name
+              if destination.exists() and destination.is_dir() and item.is_dir():
+                  shutil.copytree(item, destination, dirs_exist_ok=True)
+              elif destination.exists() and destination.is_dir():
+                  shutil.rmtree(destination)
+                  shutil.copy2(item, destination)
+              elif item.is_dir():
+                  shutil.copytree(item, destination, dirs_exist_ok=True)
+              else:
+                  shutil.copy2(item, destination)
+
+          print("Extracted archive contents:")
+          for path in sorted(target.rglob("*")):
+              if ".git" not in path.parts and ".github" not in path.parts:
+                  print(path.as_posix())
+          PY
+
+      - name: Commit extracted project
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No extracted changes to commit."
+          else
+            git commit -m "Extract manga parser backend archive"
+            git push
+          fi
