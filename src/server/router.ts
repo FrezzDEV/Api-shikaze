@@ -9,7 +9,7 @@ import { assertSourceId, chaptersBySource, pagesBySource, searchBySource } from 
 import { MANGADEX_UA } from './parsers/mangadex.ts';
 import { BROWSER_UA, fetchWithTimeout, SourceError, validateExternalUrl } from './parsers/utils.ts';
 import { createRateLimiter } from './rateLimit.ts';
-import { ApiError, apiErrorHandler, requestIdMiddleware, sendApiError } from './errors.ts';
+import { ApiError, apiErrorHandler, logApiError, requestIdMiddleware, sendApiError } from './errors.ts';
 import { deleteStoredChapter, downloadChapter, getStoredChapterFile, listStoredChapters } from './downloads.ts';
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
@@ -204,6 +204,7 @@ export function createMangaRouter(options: MangaRouterOptions = {}): Router {
       res.setHeader('X-Cache', cacheHit ? 'HIT' : 'MISS');
       res.json({ items: value as SearchItem[] });
     } catch (err) {
+      logApiError(req, err, 'GET /search');
       if (err instanceof SourceError) {
         sendApiError(res, err.status, err.status === 400 ? 'VALIDATION_ERROR' : err.status === 503 ? 'SOURCE_UNAVAILABLE' : 'UPSTREAM_ERROR', err.message);
         return;
@@ -230,6 +231,7 @@ export function createMangaRouter(options: MangaRouterOptions = {}): Router {
       res.setHeader('X-Cache', cacheHit ? 'HIT' : 'MISS');
       res.json({ chapters: value as ChapterItem[] });
     } catch (err) {
+      logApiError(req, err, 'GET /chapters');
       if (err instanceof SourceError) {
         sendApiError(res, err.status, err.status === 400 ? 'VALIDATION_ERROR' : err.status === 503 ? 'SOURCE_UNAVAILABLE' : 'UPSTREAM_ERROR', err.message);
         return;
@@ -257,6 +259,7 @@ export function createMangaRouter(options: MangaRouterOptions = {}): Router {
       res.setHeader('X-Cache', cacheHit ? 'HIT' : 'MISS');
       res.json({ chapterId, pages: value as string[] });
     } catch (err) {
+      logApiError(req, err, 'GET /pages');
       if (err instanceof SourceError) {
         sendApiError(res, err.status, err.status === 400 ? 'VALIDATION_ERROR' : err.status === 503 ? 'SOURCE_UNAVAILABLE' : 'UPSTREAM_ERROR', err.message);
         return;
@@ -279,24 +282,33 @@ export function createMangaRouter(options: MangaRouterOptions = {}): Router {
       const saved = await downloadChapter({ source, mangaId, chapterId, mangaTitle, chapterTitle });
       res.status(201).json({ item: saved });
     } catch (err) {
+      logApiError(req, err, 'POST /downloads');
       if (err instanceof ApiError) sendApiError(res, err.status, err.code, err.message, err.details);
       else if (err instanceof SourceError) sendApiError(res, err.status, err.status === 400 ? 'VALIDATION_ERROR' : err.status === 503 ? 'SOURCE_UNAVAILABLE' : 'UPSTREAM_ERROR', err.message);
       else sendApiError(res, 502, 'DOWNLOAD_FAILED', 'Не удалось скачать главу');
     }
   });
 
-  router.get('/downloads', apiLimiter, async (_req, res) => {
-    try { res.json({ items: await listStoredChapters() }); }
-    catch { sendApiError(res, 500, 'STORAGE_ERROR', 'Не удалось прочитать список скачанных глав'); }
+  router.get('/downloads', apiLimiter, async (req, res) => {
+    try {
+      res.json({ items: await listStoredChapters() });
+    } catch (error) {
+      logApiError(req, error, 'GET /downloads');
+      sendApiError(res, 500, 'STORAGE_ERROR', 'Не удалось прочитать список скачанных глав');
+    }
   });
 
   router.get('/downloads/:id/file', apiLimiter, async (req, res) => {
     try {
       const stored = await getStoredChapterFile(req.params.id);
       res.download(stored.path, stored.metadata.fileName, (error) => {
-        if (error && !res.headersSent) sendApiError(res, 500, 'STORAGE_ERROR', 'Не удалось передать файл главы');
+        if (error) {
+          logApiError(req, error, 'GET /downloads/:id/file response');
+          if (!res.headersSent) sendApiError(res, 500, 'STORAGE_ERROR', 'Не удалось передать файл главы');
+        }
       });
     } catch (err) {
+      logApiError(req, err, 'GET /downloads/:id/file');
       if (err instanceof ApiError) sendApiError(res, err.status, err.code, err.message);
       else sendApiError(res, 500, 'STORAGE_ERROR', 'Не удалось открыть файл главы');
     }
@@ -305,6 +317,7 @@ export function createMangaRouter(options: MangaRouterOptions = {}): Router {
   router.delete('/downloads/:id', apiLimiter, async (req, res) => {
     try { await deleteStoredChapter(req.params.id); res.status(204).end(); }
     catch (err) {
+      logApiError(req, err, 'DELETE /downloads/:id');
       if (err instanceof ApiError) sendApiError(res, err.status, err.code, err.message);
       else sendApiError(res, 500, 'STORAGE_ERROR', 'Не удалось удалить главу');
     }
@@ -340,6 +353,7 @@ export function createMangaRouter(options: MangaRouterOptions = {}): Router {
 
       const candidates = buildImageFallbackUrls(parsedUrl);
       let upstream: Response | null = null;
+      let lastCandidateError: unknown;
 
       for (const candidateUrl of candidates) {
         if (clientClosed) return;
@@ -357,14 +371,19 @@ export function createMangaRouter(options: MangaRouterOptions = {}): Router {
             upstream = attemptRes;
             break;
           }
+          lastCandidateError = new Error(
+            `Image source returned HTTP ${attemptRes.status} (${ct || 'no content-type'})`
+          );
           await attemptRes.body?.cancel().catch(() => undefined);
-        } catch {
+        } catch (error) {
+          lastCandidateError = error;
           if (clientClosed) return;
         }
       }
 
       if (clientClosed) return;
       if (!upstream || !upstream.body) {
+        if (lastCandidateError) logApiError(req, lastCandidateError, 'GET /image upstream');
         sendApiError(res, 502, 'UPSTREAM_ERROR', 'Не удалось загрузить изображение');
         return;
       }
@@ -404,19 +423,22 @@ export function createMangaRouter(options: MangaRouterOptions = {}): Router {
       };
 
       res.on('close', cleanup);
-      nodeStream.on('error', () => {
+      nodeStream.on('error', (error) => {
+        logApiError(req, error, 'GET /image stream');
         cleanup();
         if (!res.headersSent) sendApiError(res, 502, 'UPSTREAM_ERROR', 'Ошибка потока изображения');
         else if (!res.writableEnded) res.end();
       });
-      sizeGuard.on('error', () => {
+      sizeGuard.on('error', (error) => {
+        logApiError(req, error, 'GET /image size guard');
         cleanup();
         if (!res.headersSent) sendApiError(res, 413, 'PAYLOAD_TOO_LARGE', 'Файл изображения слишком большой');
         else if (!res.writableEnded) res.end();
       });
 
       nodeStream.pipe(sizeGuard).pipe(res);
-    } catch {
+    } catch (error) {
+      logApiError(req, error, 'GET /image');
       if (!clientClosed && !res.headersSent) {
         sendApiError(res, 400, 'VALIDATION_ERROR', 'Не удалось проксировать изображение');
       }
