@@ -125,6 +125,12 @@ async function getBackendZipBundle(): Promise<{ buffer: Buffer; etag: string }> 
   const chapters = await chaptersBySource('remanga', titles[0].id);
   const pages = await pagesBySource('remanga', titles[0].id, chapters[0].id);
 
+## Логи
+
+Каждый HTTP-запрос записывается в stdout в формате JSON: requestId, метод, путь, query-параметры, поля JSON-тела, HTTP-статус и длительность. Ошибки содержат контекст маршрута, тип, сообщение и stack trace. Пароли, токены, cookies, API-ключи и значения URL-параметров скрываются.
+
+На Render записи доступны в разделе Logs сервиса.
+
 ## HTTP-маршруты
 
 - GET /api/search?source=remanga&q=название
