@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createRateLimiter } from './src/server/rateLimit.ts';
 import { createMangaRouter } from './src/server/router.ts';
+import { logApiError, requestIdMiddleware, requestLoggingMiddleware } from './src/server/errors.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -147,6 +148,7 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use(requestIdMiddleware, requestLoggingMiddleware);
 
   const downloadLimiter = createRateLimiter({
     windowMs: 60 * 1000,
@@ -168,8 +170,9 @@ async function startServer() {
       res.setHeader('ETag', etag);
       res.setHeader('Cache-Control', 'public, max-age=3600');
       res.send(buffer);
-    } catch {
-      res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Не удалось сформировать архив бэкенда' } });
+    } catch (error) {
+      logApiError(req, error, 'GET /api/download-backend');
+      res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Не удалось сформировать архив бэкенда', requestId: res.locals.requestId } });
     }
   });
 
