@@ -14,6 +14,23 @@ import { deleteStoredChapter, downloadChapter, getStoredChapterFile, listStoredC
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 
+async function withSearchDeadline<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new SourceError('Источник не ответил вовремя. Попробуйте другой источник.', 504)),
+          timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export interface MangaRouterOptions {
   corsOrigin?: string;
   apiRateLimitMax?: number;
@@ -176,10 +193,13 @@ export function createMangaRouter(options: MangaRouterOptions = {}): Router {
       }
 
       const cacheKey = `search:${source}:${query.toLowerCase()}`;
-      const { value, cacheHit } = await searchCache.getOrLoad(
-        cacheKey,
-        () => searchBySource(source, query),
-        (items) => Array.isArray(items) && items.length > 0
+      const { value, cacheHit } = await withSearchDeadline(
+        searchCache.getOrLoad(
+          cacheKey,
+          () => searchBySource(source, query),
+          (items) => Array.isArray(items) && items.length > 0
+        ),
+        20000
       );
       res.setHeader('X-Cache', cacheHit ? 'HIT' : 'MISS');
       res.json({ items: value as SearchItem[] });
