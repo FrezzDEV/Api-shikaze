@@ -58,9 +58,6 @@ export function requestLoggingMiddleware(req: Request, res: Response, next: Next
     method: req.method,
     path: req.path,
     query: sanitizeLogValue(req.query),
-    bodyFields: req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-      ? Object.keys(req.body as Record<string, unknown>)
-      : [],
   };
 
   const writeLog = (event: 'http_request_completed' | 'http_request_aborted', statusCode: number) => {
@@ -71,6 +68,9 @@ export function requestLoggingMiddleware(req: Request, res: Response, next: Next
       level,
       event,
       ...requestDetails,
+      bodyFields: req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? Object.keys(req.body as Record<string, unknown>)
+        : [],
       statusCode,
       durationMs: Math.round(durationMs * 100) / 100,
     }));
